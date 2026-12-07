@@ -1,5 +1,6 @@
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import streamlit as st
 from google import genai
 from google.genai import types
@@ -15,6 +16,8 @@ if "GEMINI_API_KEY" not in st.secrets:
     st.stop()
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+
+IST = ZoneInfo("Asia/Kolkata")
 
 # Free-tier models ordered by speed and reliability
 FREE_MODELS = [
@@ -43,6 +46,18 @@ PERSONAS = {
     ),
 }
 
+RETRYABLE_ERRORS = (
+    "429",
+    "RESOURCE_EXHAUSTED",
+    "503",
+    "UNAVAILABLE",
+    "NOT_FOUND",
+)
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
 
 def build_contents(history: list, current_prompt: str, file_part=None):
     """Builds conversation history using only the last 8 messages to save free-tier tokens."""
@@ -68,8 +83,8 @@ def generate_with_fallback(
     use_search: bool,
     use_code: bool,
 ):
-    """Tries the selected free model first, then falls back to other free models on 429."""
-    today = datetime.now().strftime("%A, %B %d, %Y")
+    """Tries the selected free model first, then falls back on 429, 503, or NOT_FOUND."""
+    current_dt = now_ist().strftime("%A, %B %d, %Y at %I:%M %p IST")
     tools = []
     if use_search:
         tools.append(types.Tool(google_search=types.GoogleSearch()))
@@ -77,7 +92,10 @@ def generate_with_fallback(
         tools.append(types.Tool(code_execution=types.ToolCodeExecution()))
 
     config = types.GenerateContentConfig(
-        system_instruction=f"{PERSONAS[persona_name]} Today's date is {today}.",
+        system_instruction=(
+            f"{PERSONAS[persona_name]} "
+            f"Current local date and time in India: {current_dt}."
+        ),
         tools=tools if tools else None,
         temperature=0.7,
     )
@@ -96,11 +114,7 @@ def generate_with_fallback(
         except Exception as e:
             last_error = e
             err_str = str(e)
-            if (
-                "429" in err_str
-                or "RESOURCE_EXHAUSTED" in err_str
-                or "NOT_FOUND" in err_str
-            ):
+            if any(token in err_str for token in RETRYABLE_ERRORS):
                 if idx < len(models_to_try) - 1:
                     time.sleep(1.5)
                     continue
@@ -116,13 +130,15 @@ if "messages" not in st.session_state:
 # Sidebar controls
 with st.sidebar:
     st.header("Assistant Settings")
-    st.write(f"*Date:* {datetime.now().strftime('%d %b %Y')}")
+    current_ist = now_ist()
+    st.write(f"**Date:** {current_ist.strftime('%d %b %Y')}")
+    st.write(f"**Time (IST):** {current_ist.strftime('%I:%M %p')}")
 
     model_choice = st.selectbox(
         "Primary Free Model",
         FREE_MODELS,
         index=0,
-        help="Auto-switches to another free model if one hits a rate limit.",
+        help="Auto-switches to another free model if one hits a rate limit or is busy.",
     )
     persona_choice = st.selectbox("Mode", list(PERSONAS.keys()), index=0)
 
@@ -131,10 +147,10 @@ with st.sidebar:
     enable_search = st.toggle(
         "Live Google Search",
         value=False,
-        help="Turn ON for today's news/weather. Keep OFF for normal chat to save daily search quota.",
+        help="Turn ON for today's news/weather. Keep OFF for normal chat to save search quota.",
     )
     enable_code = st.toggle("Python Math & Code Runner", value=True)
-    st.caption("Tip: Start any message with /search to run a one-time live web search.")
+    st.caption("Tip: Start any message with `/search` to run a one-time live web search.")
 
     st.divider()
     st.subheader("Attach a File (Optional)")
@@ -151,12 +167,12 @@ with st.sidebar:
             st.rerun()
     with col2:
         chat_export = "\n\n".join(
-            f"*{m['role'].upper()}:*\n{m['content']}" for m in st.session_state.messages
+            f"**{m['role'].upper()}:**\n{m['content']}" for m in st.session_state.messages
         )
         st.download_button(
             "Export Chat",
             data=chat_export or "No messages yet.",
-            file_name=f"chat_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+            file_name=f"chat_{current_ist.strftime('%Y%m%d_%H%M')}.md",
             mime="text/markdown",
             use_container_width=True,
         )
@@ -165,10 +181,10 @@ with st.sidebar:
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         if msg.get("file_name"):
-            st.caption(f"📎 Attached: {msg['file_name']}")
+            st.caption(f"📎 Attached: `{msg['file_name']}`")
         st.markdown(msg["content"])
         if msg.get("model_used"):
-            st.caption(f"Model: {msg['model_used']}")
+            st.caption(f"Model: `{msg['model_used']}`")
         if msg.get("sources"):
             with st.expander("Web Sources"):
                 for title, uri in msg["sources"]:
@@ -186,7 +202,7 @@ if prompt := st.chat_input("Ask anything (or type /search for live news & weathe
 
     with st.chat_message("user"):
         if file_label:
-            st.caption(f"📎 Attached: {file_label}")
+            st.caption(f"📎 Attached: `{file_label}`")
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
@@ -222,7 +238,7 @@ if prompt := st.chat_input("Ask anything (or type /search for live news & weathe
                             sources.append((title, chunk.web.uri))
 
                 st.markdown(reply_text)
-                st.caption(f"Model: {used_model}")
+                st.caption(f"Model: `{used_model}`")
                 if sources:
                     with st.expander("Web Sources"):
                         for title, uri in sources:
@@ -241,10 +257,10 @@ if prompt := st.chat_input("Ask anything (or type /search for live news & weathe
                 )
             except Exception as e:
                 err_msg = str(e)
-                if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                if any(token in err_msg for token in RETRYABLE_ERRORS):
                     st.warning(
-                        "All free-tier models are temporarily busy or hit today's quota limit. "
-                        "Wait 60 seconds and try again (or turn OFF Live Google Search if it is on)."
+                        "Free-tier models are temporarily busy or at their quota limit. "
+                        "Wait 30–60 seconds and try again (or turn OFF Live Google Search if it is on)."
                     )
                 else:
                     st.error(f"Error: {e}")
