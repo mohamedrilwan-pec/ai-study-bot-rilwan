@@ -11,12 +11,12 @@ st.caption("100% Free-Tier Ready • Auto-Fallback • Live Search & File Q&A")
 
 # Verify API key in Streamlit Secrets
 if "GEMINI_API_KEY" not in st.secrets:
-    st.error("Missing GEMINI_API_KEY in Streamlit Secrets.")
+    st.error("Missing GEMINI_API_KEY in Streamlit Secrets. Add it in Settings > Secrets.")
     st.stop()
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-# Free-tier models ordered by highest RPM / reliability
+# Free-tier models ordered by speed and reliability
 FREE_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
@@ -61,8 +61,14 @@ def build_contents(history: list, current_prompt: str, file_part=None):
     return contents
 
 
-def generate_with_fallback(contents, persona_name: str, primary_model: str, use_search: bool, use_code: bool):
-    """Tries the selected free model first, then automatically falls back to other free models on 429."""
+def generate_with_fallback(
+    contents,
+    persona_name: str,
+    primary_model: str,
+    use_search: bool,
+    use_code: bool,
+):
+    """Tries the selected free model first, then falls back to other free models on 429."""
     today = datetime.now().strftime("%A, %B %d, %Y")
     tools = []
     if use_search:
@@ -90,7 +96,11 @@ def generate_with_fallback(contents, persona_name: str, primary_model: str, use_
         except Exception as e:
             last_error = e
             err_str = str(e)
-            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "NOT_FOUND" in err_str:
+            if (
+                "429" in err_str
+                or "RESOURCE_EXHAUSTED" in err_str
+                or "NOT_FOUND" in err_str
+            ):
                 if idx < len(models_to_try) - 1:
                     time.sleep(1.5)
                     continue
@@ -139,3 +149,102 @@ with st.sidebar:
         if st.button("New Chat", use_container_width=True):
             st.session_state.messages = []
             st.rerun()
+    with col2:
+        chat_export = "\n\n".join(
+            f"*{m['role'].upper()}:*\n{m['content']}" for m in st.session_state.messages
+        )
+        st.download_button(
+            "Export Chat",
+            data=chat_export or "No messages yet.",
+            file_name=f"chat_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+
+# Render chat history
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        if msg.get("file_name"):
+            st.caption(f"📎 Attached: {msg['file_name']}")
+        st.markdown(msg["content"])
+        if msg.get("model_used"):
+            st.caption(f"Model: {msg['model_used']}")
+        if msg.get("sources"):
+            with st.expander("Web Sources"):
+                for title, uri in msg["sources"]:
+                    st.markdown(f"- [{title}]({uri})")
+
+# Handle new prompt
+if prompt := st.chat_input("Ask anything (or type /search for live news & weather)..."):
+    use_search_now = enable_search or prompt.strip().lower().startswith("/search")
+    clean_prompt = (
+        prompt.replace("/search", "", 1).strip()
+        if prompt.strip().lower().startswith("/search")
+        else prompt
+    )
+    file_label = uploaded_file.name if uploaded_file is not None else None
+
+    with st.chat_message("user"):
+        if file_label:
+            st.caption(f"📎 Attached: {file_label}")
+        st.markdown(prompt)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking..."):
+            try:
+                file_part = None
+                if uploaded_file is not None:
+                    file_part = types.Part.from_bytes(
+                        data=uploaded_file.getvalue(),
+                        mime_type=uploaded_file.type or "application/octet-stream",
+                    )
+
+                contents = build_contents(
+                    st.session_state.messages, clean_prompt, file_part
+                )
+                response, used_model = generate_with_fallback(
+                    contents=contents,
+                    persona_name=persona_choice,
+                    primary_model=model_choice,
+                    use_search=use_search_now,
+                    use_code=enable_code,
+                )
+
+                reply_text = response.text or "No response text returned."
+
+                sources = []
+                candidate = response.candidates[0] if response.candidates else None
+                if candidate and candidate.grounding_metadata:
+                    chunks = candidate.grounding_metadata.grounding_chunks or []
+                    for chunk in chunks:
+                        if chunk.web and chunk.web.uri:
+                            title = chunk.web.title or chunk.web.uri
+                            sources.append((title, chunk.web.uri))
+
+                st.markdown(reply_text)
+                st.caption(f"Model: {used_model}")
+                if sources:
+                    with st.expander("Web Sources"):
+                        for title, uri in sources:
+                            st.markdown(f"- [{title}]({uri})")
+
+                st.session_state.messages.append(
+                    {"role": "user", "content": prompt, "file_name": file_label}
+                )
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": reply_text,
+                        "model_used": used_model,
+                        "sources": sources,
+                    }
+                )
+            except Exception as e:
+                err_msg = str(e)
+                if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                    st.warning(
+                        "All free-tier models are temporarily busy or hit today's quota limit. "
+                        "Wait 60 seconds and try again (or turn OFF Live Google Search if it is on)."
+                    )
+                else:
+                    st.error(f"Error: {e}")
