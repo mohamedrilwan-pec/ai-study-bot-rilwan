@@ -11,7 +11,7 @@ st.caption("100% Free-Tier Ready • Auto-Fallback • Live Search & File Q&A")
 
 # Verify API key in Streamlit Secrets
 if "GEMINI_API_KEY" not in st.secrets:
-    st.error("Missing GEMINI_API_KEY in Streamlit Secrets. Add it in Settings > Secrets.")
+    st.error("Missing GEMINI_API_KEY in Streamlit Secrets.")
     st.stop()
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
