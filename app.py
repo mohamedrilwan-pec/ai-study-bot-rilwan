@@ -20,7 +20,7 @@ client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 def create_chat():
     today = datetime.now().strftime("%A, %B %d, %Y")
     return client.chats.create(
-        model="gemini-3.5-flash-lite",
+        model="gemini-2.5-flash-image",
         config=types.GenerateContentConfig(
             system_instruction=(
                 "You are a helpful, smart personal AI assistant. "
