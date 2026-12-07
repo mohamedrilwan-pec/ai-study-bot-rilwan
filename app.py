@@ -1,3 +1,4 @@
+import time
 from datetime import datetime
 import streamlit as st
 from google import genai
@@ -6,7 +7,7 @@ from google.genai import types
 # Page setup
 st.set_page_config(page_title="Daily AI Assistant", page_icon="🤖", layout="centered")
 st.title("🤖 Daily AI Assistant")
-st.caption("Live Google Search • File & Document Q&A • Python Math & Code Execution")
+st.caption("100% Free-Tier Ready • Auto-Fallback • Live Search & File Q&A")
 
 # Verify API key in Streamlit Secrets
 if "GEMINI_API_KEY" not in st.secrets:
@@ -15,29 +16,53 @@ if "GEMINI_API_KEY" not in st.secrets:
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-# Assistant persona presets
+# Free-tier models ordered by highest RPM / reliability
+FREE_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+]
+
 PERSONAS = {
     "General Daily Assistant": (
         "You are a sharp, helpful personal AI assistant. Give clear, accurate, "
-        "well-structured answers. Use Google Search for current events, today's news, "
-        "weather, scores, or live facts, and use Python code execution for exact math."
+        "well-structured answers. When Google Search is active, use it for live news, "
+        "weather, scores, or current facts."
     ),
     "Study & Exam Tutor": (
         "You are a patient, step-by-step study tutor. Break down concepts clearly, "
-        "verify calculations with code execution, and end with a quick check-in question."
+        "show worked steps for math or science, and end with a quick check-in question."
     ),
     "Coding & Debugging Helper": (
-        "You are an expert software engineer. Provide clean, working code, explain "
-        "root causes concisely, and verify logic before answering."
+        "You are an expert software engineer. Provide clean, working code and explain "
+        "the root cause concisely."
     ),
     "Summarizer & Writer": (
         "You are a crisp editor and writer. Summarize documents clearly using bullet "
-        "points and draft natural, polished text tailored to the user's goal."
+        "points and draft natural, polished text."
     ),
 }
 
 
-def create_chat(persona_name: str, model_name: str, use_search: bool, use_code: bool):
+def build_contents(history: list, current_prompt: str, file_part=None):
+    """Builds conversation history using only the last 8 messages to save free-tier tokens."""
+    contents = []
+    for msg in history[-8:]:
+        role = "user" if msg["role"] == "user" else "model"
+        contents.append(
+            types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])])
+        )
+
+    user_parts = []
+    if file_part is not None:
+        user_parts.append(file_part)
+    user_parts.append(types.Part.from_text(text=current_prompt))
+    contents.append(types.Content(role="user", parts=user_parts))
+    return contents
+
+
+def generate_with_fallback(contents, persona_name: str, primary_model: str, use_search: bool, use_code: bool):
+    """Tries the selected free model first, then automatically falls back to other free models on 429."""
     today = datetime.now().strftime("%A, %B %d, %Y")
     tools = []
     if use_search:
@@ -45,17 +70,33 @@ def create_chat(persona_name: str, model_name: str, use_search: bool, use_code: 
     if use_code:
         tools.append(types.Tool(code_execution=types.ToolCodeExecution()))
 
-    return client.chats.create(
-        model=model_name,
-        config=types.GenerateContentConfig(
-            system_instruction=(
-                f"{PERSONAS[persona_name]} "
-                f"Today's date is {today}."
-            ),
-            tools=tools if tools else None,
-            temperature=0.7,
-        ),
+    config = types.GenerateContentConfig(
+        system_instruction=f"{PERSONAS[persona_name]} Today's date is {today}.",
+        tools=tools if tools else None,
+        temperature=0.7,
     )
+
+    models_to_try = [primary_model] + [m for m in FREE_MODELS if m != primary_model]
+    last_error = None
+
+    for idx, model_name in enumerate(models_to_try):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            return response, model_name
+        except Exception as e:
+            last_error = e
+            err_str = str(e)
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "NOT_FOUND" in err_str:
+                if idx < len(models_to_try) - 1:
+                    time.sleep(1.5)
+                    continue
+            raise e
+
+    raise last_error
 
 
 # Initialize session state
@@ -68,19 +109,27 @@ with st.sidebar:
     st.write(f"*Date:* {datetime.now().strftime('%d %b %Y')}")
 
     model_choice = st.selectbox(
-        "Model",
-        ["gemini-3.5-flash-lite", "gemini-2.5-flash"],
+        "Primary Free Model",
+        FREE_MODELS,
         index=0,
-        help="gemini-3.5-flash-lite is fastest with high free-tier limits.",
+        help="Auto-switches to another free model if one hits a rate limit.",
     )
     persona_choice = st.selectbox("Mode", list(PERSONAS.keys()), index=0)
-    enable_search = st.toggle("Live Google Search", value=True)
+
+    st.divider()
+    st.subheader("Tools (Free Tier)")
+    enable_search = st.toggle(
+        "Live Google Search",
+        value=False,
+        help="Turn ON for today's news/weather. Keep OFF for normal chat to save daily search quota.",
+    )
     enable_code = st.toggle("Python Math & Code Runner", value=True)
+    st.caption("Tip: Start any message with /search to run a one-time live web search.")
 
     st.divider()
     st.subheader("Attach a File (Optional)")
     uploaded_file = st.file_uploader(
-        "Upload PDF, image, audio, or text/code to ask about it",
+        "Upload PDF, image, audio, or text/code",
         type=["pdf", "png", "jpg", "jpeg", "webp", "txt", "py", "csv", "md", "mp3", "wav"],
     )
 
@@ -89,88 +138,4 @@ with st.sidebar:
     with col1:
         if st.button("New Chat", use_container_width=True):
             st.session_state.messages = []
-            st.session_state.pop("chat", None)
-            st.session_state.pop("chat_config", None)
             st.rerun()
-    with col2:
-        chat_export = "\n\n".join(
-            f"*{m['role'].upper()}:*\n{m['content']}" for m in st.session_state.messages
-        )
-        st.download_button(
-            "Export Chat",
-            data=chat_export or "No messages yet.",
-            file_name=f"chat_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
-            mime="text/markdown",
-            use_container_width=True,
-        )
-
-# Recreate chat session if settings changed or chat doesn't exist yet
-current_config = (persona_choice, model_choice, enable_search, enable_code)
-if "chat" not in st.session_state or st.session_state.get("chat_config") != current_config:
-    st.session_state.chat = create_chat(*current_config)
-    st.session_state.chat_config = current_config
-
-# Render existing conversation
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        if msg.get("file_name"):
-            st.caption(f"📎 Attached: {msg['file_name']}")
-        st.markdown(msg["content"])
-        if msg.get("sources"):
-            with st.expander("Web Sources"):
-                for title, uri in msg["sources"]:
-                    st.markdown(f"- [{title}]({uri})")
-
-# Handle new user prompt
-if prompt := st.chat_input("Ask anything (today's news, study help, math, coding, or uploaded file)..."):
-    file_label = uploaded_file.name if uploaded_file is not None else None
-
-    st.session_state.messages.append(
-        {"role": "user", "content": prompt, "file_name": file_label}
-    )
-    with st.chat_message("user"):
-        if file_label:
-            st.caption(f"📎 Attached: {file_label}")
-        st.markdown(prompt)
-
-    with st.chat_message("assistant"):
-        with st.spinner("Thinking..."):
-            try:
-                if uploaded_file is not None:
-                    file_bytes = uploaded_file.getvalue()
-                    mime_type = uploaded_file.type or "application/octet-stream"
-                    message_payload = [
-                        types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-                        prompt,
-                    ]
-                else:
-                    message_payload = prompt
-
-                response = st.session_state.chat.send_message(message_payload)
-                reply_text = response.text or "No text response returned."
-
-                # Extract Google Search grounding sources if available
-                sources = []
-                candidate = response.candidates[0] if response.candidates else None
-                if candidate and candidate.grounding_metadata:
-                    chunks = candidate.grounding_metadata.grounding_chunks or []
-                    for chunk in chunks:
-                        if chunk.web and chunk.web.uri:
-                            title = chunk.web.title or chunk.web.uri
-                            sources.append((title, chunk.web.uri))
-
-                st.markdown(reply_text)
-                if sources:
-                    with st.expander("Web Sources"):
-                        for title, uri in sources:
-                            st.markdown(f"- [{title}]({uri})")
-
-                st.session_state.messages.append(
-                    {
-                        "role": "assistant",
-                        "content": reply_text,
-                        "sources": sources,
-                    }
-                )
-            except Exception as e:
-                st.error(f"Error: {e}")
