@@ -2,14 +2,23 @@ import streamlit as st
 from google import genai
 from google.genai import types
 
-# Set up the page
-st.set_page_config(page_title="Study Buddy")
+# Page config
+st.set_page_config(page_title="Your AI Study Buddy", page_icon="📚")
 st.title("Your AI Study Buddy")
 
-# Initialize the Gemini client
-# Replace with your actual API key
+# Initialize the Gemini Client using Streamlit secrets
+try:
+    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+except Exception as e:
+    st.error(
+        "Could not initialize Gemini Client. Please check that GEMINI_API_KEY is set in Streamlit Secrets."
+    )
+    st.stop()
 
-system_instruction = "You are a helpful study buddy. Answer only study-related questions clearly and accurately. If asked about anything else, politely decline."
+# Define the persona
+system_instruction = (
+    "You are a helpful study buddy. Answer questions clearly and concisely."
+)
 
 # Maintain chat history
 if "messages" not in st.session_state:
@@ -29,12 +38,18 @@ if prompt := st.chat_input("Ask a study question..."):
 
     # Generate and display assistant response
     with st.chat_message("assistant"):
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction
+        try:
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                ),
             )
-        )
-        st.markdown(response.text)
-    st.session_state.messages.append({"role": "assistant", "content": response.text})
+            response_text = response.text
+            st.markdown(response_text)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": response_text}
+            )
+        except Exception as e:
+            st.error(f"An error occurred while generating the response: {e}")
