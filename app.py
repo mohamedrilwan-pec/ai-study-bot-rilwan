@@ -15,9 +15,12 @@ except Exception as e:
     )
     st.stop()
 
-# Define the persona
+# Define the strict persona
 system_instruction = (
-    "You are a helpful study buddy. Answer questions clearly and concisely."
+    "You are a strict AI Study Buddy. ONLY answer study, academic, homework, "
+    "concept, or exam questions. If the user asks about games, entertainment, "
+    "movies, gossip, or anything unrelated to studying, refuse politely in one "
+    "short sentence and ask them to ask a study question instead."
 )
 
 # Maintain chat history
