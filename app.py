@@ -1,47 +1,41 @@
-import os
-from datetime import datetime
-from dotenv import load_dotenv
+import streamlit as st
 from google import genai
 from google.genai import types
 
-load_dotenv()
-client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+# Set up the page
+st.set_page_config(page_title="Study Buddy")
+st.title("Your AI Study Buddy")
 
-def create_chat():
-    today = datetime.now().strftime("%A, %B %d, %Y")
-    return client.chats.create(
-        model="gemini-3.5-flash-lite",
-        config=types.GenerateContentConfig(
-            system_instruction=(
-                f"You are a sharp, helpful, and friendly personal AI assistant. "
-                f"Today's date is {today}. "
-                f"Give clear, practical answers, ask helpful follow-ups when needed, "
-                f"and keep responses easy to read."
+# Initialize the Gemini client
+# Replace with your actual API key
+client = genai.Client(apiKey="YOUR_API_KEY")
+
+system_instruction = "You are a helpful study buddy. Answer only study-related questions clearly and accurately. If asked about anything else, politely decline."
+
+# Maintain chat history
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+# Display chat history
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+# React to user input
+if prompt := st.chat_input("Ask a study question..."):
+    # Display user message
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    # Generate and display assistant response
+    with st.chat_message("assistant"):
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction
             )
-        ),
-    )
-
-chat = create_chat()
-
-print("AI Assistant ready! Commands: 'clear' to reset chat, 'exit' to quit.\n")
-
-while True:
-    user_input = input("You: ").strip()
-
-    if not user_input:
-        continue
-
-    if user_input.lower() in ["exit", "quit"]:
-        print("Goodbye!")
-        break
-
-    if user_input.lower() == "clear":
-        chat = create_chat()
-        print("\n[Conversation cleared]\n")
-        continue
-
-    try:
-        response = chat.send_message(user_input)
-        print(f"\nAI: {response.text}\n")
-    except Exception as e:
-        print(f"\n[Error: {e}]\n")
+        )
+        st.markdown(response.text)
+    st.session_state.messages.append({"role": "assistant", "content": response.text})
