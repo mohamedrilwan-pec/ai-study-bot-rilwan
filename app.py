@@ -3,178 +3,174 @@ import streamlit as st
 from google import genai
 from google.genai import types
 
-# Page configuration
-st.set_page_config(page_title="Daily AI Assistant", page_icon="🤖")
+# Page setup
+st.set_page_config(page_title="Daily AI Assistant", page_icon="🤖", layout="centered")
 st.title("🤖 Daily AI Assistant")
-st.caption("Live daily updates with Google Search + AI Image Generation")
+st.caption("Live Google Search • File & Document Q&A • Python Math & Code Execution")
 
-# Check API key in Streamlit Secrets
+# Verify API key in Streamlit Secrets
 if "GEMINI_API_KEY" not in st.secrets:
-    st.error("Missing GEMINI_API_KEY in Streamlit Secrets!")
+    st.error("Missing GEMINI_API_KEY in Streamlit Secrets. Add it in Settings > Secrets.")
     st.stop()
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
+# Assistant persona presets
+PERSONAS = {
+    "General Daily Assistant": (
+        "You are a sharp, helpful personal AI assistant. Give clear, accurate, "
+        "well-structured answers. Use Google Search for current events, today's news, "
+        "weather, scores, or live facts, and use Python code execution for exact math."
+    ),
+    "Study & Exam Tutor": (
+        "You are a patient, step-by-step study tutor. Break down concepts clearly, "
+        "verify calculations with code execution, and end with a quick check-in question."
+    ),
+    "Coding & Debugging Helper": (
+        "You are an expert software engineer. Provide clean, working code, explain "
+        "root causes concisely, and verify logic before answering."
+    ),
+    "Summarizer & Writer": (
+        "You are a crisp editor and writer. Summarize documents clearly using bullet "
+        "points and draft natural, polished text tailored to the user's goal."
+    ),
+}
 
-# Create chat session with live date & Google Search grounding
-def create_chat():
+
+def create_chat(persona_name: str, model_name: str, use_search: bool, use_code: bool):
     today = datetime.now().strftime("%A, %B %d, %Y")
+    tools = []
+    if use_search:
+        tools.append(types.Tool(google_search=types.GoogleSearch()))
+    if use_code:
+        tools.append(types.Tool(code_execution=types.ToolCodeExecution()))
+
     return client.chats.create(
-        model="gemini-2.5-flash-image",
+        model=model_name,
         config=types.GenerateContentConfig(
             system_instruction=(
-                "You are a helpful, smart personal AI assistant. "
-                f"Today's date is {today}. "
-                "Use Google Search whenever the user asks about current events, "
-                "today's news, weather, sports scores, or up-to-date facts. "
-                "Keep your answers clear, accurate, and easy to read."
+                f"{PERSONAS[persona_name]} "
+                f"Today's date is {today}."
             ),
-            tools=[types.Tool(google_search=types.GoogleSearch())],
-            temperature=1.0,
+            tools=tools if tools else None,
+            temperature=0.7,
         ),
     )
-
-
-# Helper function to detect if user wants an image generated
-def is_image_request(text: str) -> bool:
-    triggers = (
-        "generate an image",
-        "generate image",
-        "create an image",
-        "create image",
-        "draw ",
-        "make a picture",
-        "make an image",
-        "generate a picture",
-        "image of ",
-        "picture of ",
-    )
-    lower_text = text.lower().strip()
-    return lower_text.startswith("/image") or any(t in lower_text for t in triggers)
-
-
-# Helper function to generate an image using Gemini native image model
-def generate_image(prompt: str) -> bytes | None:
-    clean_prompt = prompt.replace("/image", "", 1).strip()
-    response = client.models.generate_content(
-        model="gemini-2.5-flash-image",
-        contents=clean_prompt,
-        config=types.GenerateContentConfig(
-            response_modalities=["IMAGE"],
-        ),
-    )
-    for part in response.parts or []:
-        if part.inline_data and part.inline_data.data:
-            return part.inline_data.data
-    return None
 
 
 # Initialize session state
-if "chat" not in st.session_state:
-    st.session_state.chat = create_chat()
-
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
 # Sidebar controls
 with st.sidebar:
-    st.header("Assistant Controls")
-    st.write(f"*Current Date:* {datetime.now().strftime('%d %b %Y')}")
-    mode = st.radio(
-        "Mode",
-        ["Auto (Chat + Image)", "Chat & Live Search", "Generate Image"],
-        index=0,
-    )
-    st.caption("Tip: Type 'generate an image of...' or start with /image anytime.")
-    if st.button("Clear Conversation"):
-        st.session_state.chat = create_chat()
-        st.session_state.messages = []
-        st.rerun()
+    st.header("Assistant Settings")
+    st.write(f"*Date:* {datetime.now().strftime('%d %b %Y')}")
 
-# Display chat history (text, images, and sources)
-for idx, message in enumerate(st.session_state.messages):
-    with st.chat_message(message["role"]):
-        if message.get("content"):
-            st.markdown(message["content"])
-        if message.get("image"):
-            st.image(message["image"], use_container_width=True)
-            st.download_button(
-                label="Download Image",
-                data=message["image"],
-                file_name=f"assistant_image_{idx}.png",
-                mime="image/png",
-                key=f"dl_{idx}",
-            )
-        if message.get("sources"):
-            with st.expander("Sources"):
-                for title, uri in message["sources"]:
+    model_choice = st.selectbox(
+        "Model",
+        ["gemini-3.5-flash-lite", "gemini-2.5-flash"],
+        index=0,
+        help="gemini-3.5-flash-lite is fastest with high free-tier limits.",
+    )
+    persona_choice = st.selectbox("Mode", list(PERSONAS.keys()), index=0)
+    enable_search = st.toggle("Live Google Search", value=True)
+    enable_code = st.toggle("Python Math & Code Runner", value=True)
+
+    st.divider()
+    st.subheader("Attach a File (Optional)")
+    uploaded_file = st.file_uploader(
+        "Upload PDF, image, audio, or text/code to ask about it",
+        type=["pdf", "png", "jpg", "jpeg", "webp", "txt", "py", "csv", "md", "mp3", "wav"],
+    )
+
+    st.divider()
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("New Chat", use_container_width=True):
+            st.session_state.messages = []
+            st.session_state.pop("chat", None)
+            st.session_state.pop("chat_config", None)
+            st.rerun()
+    with col2:
+        chat_export = "\n\n".join(
+            f"*{m['role'].upper()}:*\n{m['content']}" for m in st.session_state.messages
+        )
+        st.download_button(
+            "Export Chat",
+            data=chat_export or "No messages yet.",
+            file_name=f"chat_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+
+# Recreate chat session if settings changed or chat doesn't exist yet
+current_config = (persona_choice, model_choice, enable_search, enable_code)
+if "chat" not in st.session_state or st.session_state.get("chat_config") != current_config:
+    st.session_state.chat = create_chat(*current_config)
+    st.session_state.chat_config = current_config
+
+# Render existing conversation
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        if msg.get("file_name"):
+            st.caption(f"📎 Attached: {msg['file_name']}")
+        st.markdown(msg["content"])
+        if msg.get("sources"):
+            with st.expander("Web Sources"):
+                for title, uri in msg["sources"]:
                     st.markdown(f"- [{title}]({uri})")
 
-# React to user input
-if prompt := st.chat_input("Ask anything or say 'generate an image of...'"):
-    st.session_state.messages.append({"role": "user", "content": prompt})
+# Handle new user prompt
+if prompt := st.chat_input("Ask anything (today's news, study help, math, coding, or uploaded file)..."):
+    file_label = uploaded_file.name if uploaded_file is not None else None
+
+    st.session_state.messages.append(
+        {"role": "user", "content": prompt, "file_name": file_label}
+    )
     with st.chat_message("user"):
+        if file_label:
+            st.caption(f"📎 Attached: {file_label}")
         st.markdown(prompt)
 
-    want_image = (mode == "Generate Image") or (
-        mode == "Auto (Chat + Image)" and is_image_request(prompt)
-    )
-
     with st.chat_message("assistant"):
-        if want_image:
-            with st.spinner("Creating your image..."):
-                try:
-                    img_bytes = generate_image(prompt)
-                    if img_bytes:
-                        caption = "Here is your generated image:"
-                        st.markdown(caption)
-                        st.image(img_bytes, use_container_width=True)
-                        msg_idx = len(st.session_state.messages)
-                        st.download_button(
-                            label="Download Image",
-                            data=img_bytes,
-                            file_name=f"assistant_image_{msg_idx}.png",
-                            mime="image/png",
-                            key=f"dl_{msg_idx}",
-                        )
-                        st.session_state.messages.append(
-                            {
-                                "role": "assistant",
-                                "content": caption,
-                                "image": img_bytes,
-                            }
-                        )
-                    else:
-                        st.warning("No image was returned. Try describing the image differently.")
-                except Exception as e:
-                    st.error(f"Image generation error: {e}")
-        else:
-            with st.spinner("Thinking & checking latest info..."):
-                try:
-                    response = st.session_state.chat.send_message(prompt)
-                    reply_text = response.text
+        with st.spinner("Thinking..."):
+            try:
+                if uploaded_file is not None:
+                    file_bytes = uploaded_file.getvalue()
+                    mime_type = uploaded_file.type or "application/octet-stream"
+                    message_payload = [
+                        types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+                        prompt,
+                    ]
+                else:
+                    message_payload = prompt
 
-                    sources = []
-                    candidate = response.candidates[0] if response.candidates else None
-                    if candidate and candidate.grounding_metadata:
-                        chunks = candidate.grounding_metadata.grounding_chunks or []
-                        for chunk in chunks:
-                            if chunk.web and chunk.web.uri:
-                                title = chunk.web.title or chunk.web.uri
-                                sources.append((title, chunk.web.uri))
+                response = st.session_state.chat.send_message(message_payload)
+                reply_text = response.text or "No text response returned."
 
-                    st.markdown(reply_text)
-                    if sources:
-                        with st.expander("Sources"):
-                            for title, uri in sources:
-                                st.markdown(f"- [{title}]({uri})")
+                # Extract Google Search grounding sources if available
+                sources = []
+                candidate = response.candidates[0] if response.candidates else None
+                if candidate and candidate.grounding_metadata:
+                    chunks = candidate.grounding_metadata.grounding_chunks or []
+                    for chunk in chunks:
+                        if chunk.web and chunk.web.uri:
+                            title = chunk.web.title or chunk.web.uri
+                            sources.append((title, chunk.web.uri))
 
-                    st.session_state.messages.append(
-                        {
-                            "role": "assistant",
-                            "content": reply_text,
-                            "sources": sources,
-                        }
-                    )
-                except Exception as e:
-                    st.error(f"Error: {e}")
+                st.markdown(reply_text)
+                if sources:
+                    with st.expander("Web Sources"):
+                        for title, uri in sources:
+                            st.markdown(f"- [{title}]({uri})")
+
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": reply_text,
+                        "sources": sources,
+                    }
+                )
+            except Exception as e:
+                st.error(f"Error: {e}")
